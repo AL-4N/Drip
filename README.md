@@ -25,8 +25,8 @@ A small floating player for macOS that turns the album cover of whatever Spotify
 You need an Apple silicon Mac on macOS 14.2 or later, the Spotify desktop app, and Apple's command line tools (`xcode-select --install`).
 
 ```bash
-git clone <this repository's address>
-cd <the folder it made>
+git clone https://github.com/TryH4rrd/drip.git
+cd drip
 ./build.sh install
 open ~/Applications/Drip.app
 ```
