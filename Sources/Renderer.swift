@@ -415,6 +415,8 @@ final class Renderer {
         nextRipple = (nextRipple + 1) % ripples.count
     }
 
+    /// The light outside the window is on the move quickly, or there's something to catch out there.
+    var isWild: Bool { drop > 0.03 || fever > 0.3 || star != nil || charge > 0.02 }
     /// Nothing is moving and nothing will until something changes.
     var isIdle: Bool {
         !isPlaying && progress >= 1 && reveal >= 1 && flow < 0.002 && verseAge > 1 && oldVerse == nil && (levels.max() ?? 0) < 0.002 && beat < 0.01
@@ -537,6 +539,7 @@ final class Renderer {
     private static let stirred: Set<Theme> = [.scatter, .fluid, .fur, .rain]
     /// The themes on show that have moving parts.
     private var playing: Set<Theme> {
+        if galleryThemes.isEmpty, leaving == nil { return look.theme.hint == nil ? [] : [look.theme] }      // nearly always
         var all = Set(galleryThemes)
         all.insert(look.theme)
         if let leaving { all.insert(leaving) }

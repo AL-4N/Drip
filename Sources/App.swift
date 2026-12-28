@@ -84,7 +84,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.wallpaper?.fit() }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.stage.wake(); self?.applySpill() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.ease() }
     }
+    /// Steps back for a game, unless the pointer is here.
+    private func ease() { stage.isEased = settings.easesInGames && !face.isHovered && shownView != .full && isGameInFront() }
+    /// Tests answer this themselves.
+    var isGameInFront: () -> Bool = { Games.isInFront }
 
     // MARK: Windows
 
@@ -99,7 +104,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         mini = MiniFace(spotify: spotify)
         mini.onExpand = { settings.view = .player }
         mini.onOptions = { [weak self] in self?.sidebar.toggle() }
-        root.onHover = { [weak self] in self?.face.setHover($0); self?.mini.setHover($0); if $0 { self?.giveHint() } }
+        root.onHover = { [weak self] in self?.face.setHover($0); self?.mini.setHover($0); self?.ease(); if $0 { self?.giveHint() } }
         root.onPoint = { [weak self] in
             guard let self, shownView == .player else { return }
             face.follow($0)
@@ -308,6 +313,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelega
         applySpill()
         applyLyrics()
         recolor()
+        ease()
     }
     /// How to play with this theme, the first time the pointer meets it.
     private func giveHint() {

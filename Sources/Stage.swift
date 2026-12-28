@@ -26,7 +26,7 @@ final class DrawingThread: Thread {
 }
 
 /// Somewhere on screen the stage draws to.
-final class Surface: NSView, CAMetalDisplayLinkDelegate {
+final class Surface: NSView {
     enum Kind { case player, wallpaper, gallery, spill }
     let kind: Kind
     /// Shows the player itself, not something around it.
@@ -36,12 +36,12 @@ final class Surface: NSView, CAMetalDisplayLinkDelegate {
     fileprivate var hasWords = true                        // main thread: not in the little square
 
     // Drawing thread only
-    fileprivate var link: CAMetalDisplayLink?
     fileprivate var canvas: Canvas?
     fileprivate var shape = Renderer.Shape.player
     fileprivate var wide: CGFloat = 1                      // the view's own width
     fileprivate var tiles: [CGRect] = [], themes: [Theme] = [], density: CGFloat = 1, canvasSize = SIMD2<Int>.zero
     fileprivate var isWaiting = false                      // hasn't been drawn since something changed
+    fileprivate var restsUntil = 0.0                       // macOS had nowhere to draw it, so it's left alone for a moment
 
     private let metal = CAMetalLayer()
     fileprivate weak var stage: Stage?
@@ -55,7 +55,6 @@ final class Surface: NSView, CAMetalDisplayLinkDelegate {
         metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         metal.framebufferOnly = false                      // a compute pass writes the picture directly
         metal.isOpaque = isPicture
-        metal.maximumDrawableCount = kind == .spill ? 2 : 3
         wantsLayer = true
         layerContentsRedrawPolicy = .duringViewResize
     }
@@ -82,27 +81,18 @@ final class Surface: NSView, CAMetalDisplayLinkDelegate {
         stage?.wake()
     }
 
-    fileprivate func setRunning(_ on: Bool) {              // drawing thread
-        if on, link == nil {
-            let new = CAMetalDisplayLink(metalLayer: metal)
-            let top: Float = kind == .player || kind == .spill ? 60 : 30     // the small previews and wallpaper don't need more
-            new.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: top, preferred: top)
-            new.preferredFrameLatency = 1
-            new.delegate = self
-            new.add(to: .current, forMode: .default)
-            link = new
-        } else if !on, let old = link {
-            old.invalidate()
-            link = nil
-        }
-    }
-    func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-        autoreleasepool { stage?.draw(self, update.drawable) }
+    /// Somewhere to draw the next picture. Drawing thread.
+    fileprivate func nextDrawable(at now: Double) -> CAMetalDrawable? {
+        guard now > restsUntil else { return nil }
+        let next = metal.nextDrawable()
+        // Only waits like this when nobody can see it
+        if CACurrentMediaTime() - now > 0.2 { restsUntil = now + 2 }
+        return next
     }
 }
 
 /// Connects music, settings and windows to the renderer. Call from the main thread.
-final class Stage {
+final class Stage: NSObject {
     let sound = SoundTap()
     let renderer: Renderer
     private(set) var palette = Palette.idle
@@ -111,7 +101,10 @@ final class Stage {
 
     // Drawing thread only
     private var running: [Surface] = []
-    private var last = CACurrentMediaTime(), woken = 0.0, mustStep = false
+    /// One clock for everything on screen. Each place used to have its own, and starting up the graphics chip for
+    /// each of them separately cost more than working out the pictures.
+    private var clock: CADisplayLink?, rate: Float = 0, ticks = 0, eased = false
+    private var last = CACurrentMediaTime(), woken = 0.0
     private var listener: Listener?, listenerRate = 0.0, cursor = 0
 
     // The cover on show, kept so it can be decoded again at another size
@@ -125,6 +118,7 @@ final class Stage {
         guard let resources = Bundle.main.resourceURL, let renderer = Renderer(look: look, resources: resources) else { return nil }
         self.renderer = renderer
         self.look = look
+        super.init()
         renderer.onReady = { [weak self] in DispatchQueue.main.async { self?.wake() } }
     }
 
@@ -220,10 +214,18 @@ final class Stage {
 
     /// The pointer over the picture, in that view's own points. Nil when it leaves.
     func point(at p: NSPoint?, in surface: Surface) {
-        let size = surface.bounds.size
-        thread.async { [renderer] in renderer.point(at: p.map { Self.convert($0, size, surface.shape, renderer.look) }) }
-        wake()
+        let isFirst = pointing == nil
+        pointing = (p, surface)
+        guard isFirst else { return }                      // a gaming mouse speaks up to a thousand times a second, a picture only needs the latest
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [self] in
+            guard let (p, surface) = pointing else { return }
+            pointing = nil
+            let size = surface.bounds.size
+            thread.async { [renderer] in renderer.point(at: p.map { Self.convert($0, size, surface.shape, renderer.look) }) }
+            wake()
+        }
     }
+    private var pointing: (NSPoint?, Surface)?
     /// `when` is the click's own time, so being slow to get here doesn't count against it.
     func tap(at p: NSPoint, in surface: Surface, when: Double, _ done: @escaping (Renderer.Landing) -> Void) {
         let size = surface.bounds.size
@@ -265,7 +267,7 @@ final class Stage {
     func setShape(_ shape: Renderer.Shape, of surface: Surface) { surface.hasWords = shape != .square; thread.async { surface.shape = shape }; wake() }
     func setTiles(_ tiles: [CGRect], of themes: [Theme], on surface: Surface) {
         let density = surface.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        thread.async { [self] in surface.tiles = tiles; surface.themes = themes; surface.density = density; mustStep = true }
+        thread.async { surface.tiles = tiles; surface.themes = themes; surface.density = density }
         if surface.isShown { wake() }                      // drawing stops while the music's paused
     }
 
@@ -291,18 +293,38 @@ final class Stage {
 
     // MARK: Running
 
+    /// Half as many pictures a second, while something else needs the computer more.
+    var isEased = false { didSet { if isEased != oldValue { wake() } } }
+
     fileprivate func onDrawing(_ work: @escaping () -> Void) { thread.async(work) }
+    private weak var lead: Surface?                        // main thread: whose screen the clock keeps time with
     func wake() {
-        let shown = surfaces.filter(\.isShown)
-        let calm: Float = isStill ? 0.3 : 1
+        let shown = surfaces.filter(\.isShown).sorted { $0.isPicture && !$1.isPicture }      // the glow is made from the player's picture, so that goes first
+        let calm: Float = isStill ? 0.3 : 1, eases = isEased
+        var new: CADisplayLink?
+        if let first = shown.first, first !== lead { new = first.displayLink(target: self, selector: #selector(tick)) }
+        lead = shown.first
         thread.async { [self] in
             renderer.calm = calm
-            if running.isEmpty { last = CACurrentMediaTime(); mustStep = true }
-            for old in running where !shown.contains(old) { old.setRunning(false); old.canvas = nil }
-            shown.forEach { $0.setRunning(true); $0.isWaiting = true }
+            if running.isEmpty { last = CACurrentMediaTime() }
+            for old in running where !shown.contains(old) { old.canvas = nil }
+            shown.forEach { $0.isWaiting = true; $0.restsUntil = 0 }
             running = shown
+            eased = eases
             woken = CACurrentMediaTime()
+            if let new { clock?.invalidate(); clock = new; rate = 0; new.add(to: .current, forMode: .default) }
+            pace()
+            clock?.isPaused = running.isEmpty
         }
+    }
+    /// How often to draw a place. Glow and small previews are soft or tiny, and look the same at half the pace.
+    private func pace(of surface: Surface) -> Float {
+        if eased { return 30 }
+        return surface.kind == .player || surface.kind == .spill && renderer.isWild ? 60 : 30
+    }
+    private func pace() {
+        let new = running.map(pace).max() ?? 30
+        if new != rate { rate = new; clock?.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: new, preferred: new) }
     }
     fileprivate func surfaceChanged(_ surface: Surface) {
         wake()
@@ -313,21 +335,41 @@ final class Stage {
     /// A new song has its own loudness and tempo.
     private func resetEar() { listener = nil }
 
-    fileprivate func draw(_ surface: Surface, _ drawable: CAMetalDrawable) {       // drawing thread
+    @objc private func tick(_ link: CADisplayLink) { autoreleasepool { draw() } }  // drawing thread
+    private func draw() {
         let now = CACurrentMediaTime()
-        if now - last > 0.002 || mustStep {                // the player and what spills from it are drawn in the same moment
-            renderer.galleryThemes = running.first { $0.kind == .gallery }?.themes ?? []
-            renderer.step(Float(max(now - last, 0.001)), hearing: hear(), at: now)
-            last = now
-            mustStep = false
-            if abs(renderer.beatLength - sentBeat) > 0.008 {
-                sentBeat = renderer.beatLength
-                let new = Double(sentBeat)
-                DispatchQueue.main.async { self.beatLength = new }
-            }
+        guard !running.isEmpty else { clock?.isPaused = true; return }
+        ticks += 1
+        renderer.galleryThemes = running.first { $0.kind == .gallery }?.themes ?? []
+        renderer.step(Float(max(now - last, 0.001)), hearing: hear(), at: now)
+        last = now
+        if abs(renderer.beatLength - sentBeat) > 0.008 {
+            sentBeat = renderer.beatLength
+            let new = Double(sentBeat)
+            DispatchQueue.main.async { self.beatLength = new }
         }
+        pace()
         guard let buffer = renderer.commands.makeCommandBuffer() else { return }
-        let out = drawable.texture
+        var drawn = false
+        for surface in running {
+            // The glow and the previews take turns, so neither lands on top of the other
+            guard pace(of: surface) == rate || (ticks % 2 == 0) == (surface.kind != .gallery) else { continue }
+            if surface.kind == .spill, !running.contains(where: { $0.kind == .player && $0.canvas != nil }) { continue }
+            guard let drawable = surface.nextDrawable(at: now) else { continue }
+            draw(surface, on: drawable.texture, buffer)
+            buffer.present(drawable)
+            surface.isWaiting = false
+            drawn = true
+        }
+        if drawn { buffer.commit() }
+
+        // Nothing left to move: stop until something changes. Everything gets drawn once first, unless it can't be seen after all.
+        if renderer.isIdle, now - woken > 0.5 || !running.contains(where: \.isWaiting) {
+            clock?.isPaused = true
+            running = []
+        }
+    }
+    private func draw(_ surface: Surface, on out: MTLTexture, _ buffer: MTLCommandBuffer) {
         if surface.kind == .gallery {
             let d = surface.density
             let tiles = surface.tiles.map { CGRect(x: ($0.minX * d).rounded(), y: ($0.minY * d).rounded(), width: ($0.width * d).rounded(), height: ($0.height * d).rounded()) }
@@ -337,21 +379,11 @@ final class Stage {
             guard let player = running.first(where: { $0.kind == .player && $0.canvas != nil })?.canvas else { return }
             renderer.drawSpill(into: out, canvas: player, corner: 18 * Float(out.width) / Float(max(surface.wide, 1)), buffer: buffer)
         } else {
-            let canvas = surface.canvas
-            if canvas == nil || surface.canvasSize != SIMD2(out.width, out.height) {
+            if surface.canvas == nil || surface.canvasSize != SIMD2(out.width, out.height) {
                 surface.canvas = Canvas(outWidth: out.width, outHeight: out.height, device: renderer.device)
                 surface.canvasSize = SIMD2(out.width, out.height)
             }
             if let canvas = surface.canvas { renderer.draw(into: out, canvas: canvas, shape: surface.shape, buffer: buffer) }
-        }
-        buffer.present(drawable)
-        buffer.commit()
-        surface.isWaiting = false
-
-        // Nothing left to move: stop until something changes. Everything gets drawn once first, unless it can't be seen after all.
-        if renderer.isIdle, now - woken > 0.5 || !running.contains(where: \.isWaiting) {
-            running.forEach { $0.setRunning(false) }
-            running = []
         }
     }
 

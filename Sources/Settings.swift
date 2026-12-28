@@ -98,6 +98,8 @@ final class Settings {
     var shortcut = true { didSet { save(shortcut, "shortcut") } }
     /// Light and sparks past the window's edges.
     var spills = true { didSet { save(spills, "spills") } }
+    /// Half as many pictures a second while a game is in front.
+    var easesInGames = true { didSet { save(easesInGames, "easesInGames") } }
     /// Levels, combos, rare covers and the golden note.
     var rewards = true { didSet { save(rewards, "rewards") } }
     /// Full screen is never remembered, so Drip can't open over everything.
@@ -122,6 +124,7 @@ final class Settings {
         shortcut = flag("shortcut", true)
         spills = flag("spills", true)
         rewards = flag("rewards", true)
+        easesInGames = flag("easesInGames", true)
         view = flag("mini", false) ? .mini : .player
     }
 

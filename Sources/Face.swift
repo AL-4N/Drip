@@ -203,6 +203,7 @@ final class Face: NSView {
 
     func setHover(_ on: Bool) {
         isHovered = on
+        spotify.isWatched = on
         let ready = spotify.status == .ready
         showControls()
         NSAnimationContext.runAnimationGroup { context in

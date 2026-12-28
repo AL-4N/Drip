@@ -192,7 +192,7 @@ final class SidebarView: NSView {
     private let view = Choice(["Player", "Mini", "Full"], labels: ["Player", "Mini bar", "Full screen"])
     private let size = Choice(["S", "M", "L", "XL"], labels: ["Small", "Medium", "Large", "Extra large"])
     private let text = Switch(label: "Song name"), lyrics = Switch(label: "Lyrics"), wallpaper = Switch(label: "Live wallpaper")
-    private let onTop = Switch(label: "Keep on top"), shortcut = Switch(label: "Show or hide with \(Shortcut.name)"), login = Switch(label: "Open at login")
+    private let onTop = Switch(label: "Keep on top"), shortcut = Switch(label: "Show or hide with \(Shortcut.name)"), login = Switch(label: "Open at login"), eases = Switch(label: "Go easy during games")
     private let timing = Slider(label: "Lyric timing"), spills = Switch(label: "Glow past the edges")
     private let reset = PillButton("Reset look"), help = PillButton("Shortcuts"), quit = PillButton("Quit Drip")
 
@@ -228,14 +228,14 @@ final class SidebarView: NSView {
         looks.buttons = [reset]
         looks.addSubview(reset)
 
-        player.row("View", view, 38); player.row("Size", size, 40); player.row("Song name", text, 32)
-        player.row("Lyrics", lyrics, 46, note: " ")
-        player.row("Lyric timing", timing, 34) { v in
+        player.row("View", view, 36); player.row("Size", size, 38); player.row("Song name", text, 30)
+        player.row("Lyrics", lyrics, 44, note: " ")
+        player.row("Lyric timing", timing, 32) { v in
             let shift = (v - 0.5) * 2
             return abs(shift) < 0.05 ? "On time" : String(format: shift > 0 ? "%.1f s later" : "%.1f s sooner", abs(shift))
         }
-        player.row("Glow past the edges", spills, 32); player.row("Live wallpaper", wallpaper, 32)
-        player.row("Keep on top", onTop, 32); player.row("Show or hide with \(Shortcut.name)", shortcut, 32); player.row("Open at login", login, 32)
+        player.row("Glow past the edges", spills, 30); player.row("Live wallpaper", wallpaper, 30); player.row("Go easy during games", eases, 30)
+        player.row("Keep on top", onTop, 30); player.row("Show or hide with \(Shortcut.name)", shortcut, 30); player.row("Open at login", login, 30)
         player.buttons = [help, quit]
         player.addSubview(help)
         player.addSubview(quit)
@@ -262,6 +262,7 @@ final class SidebarView: NSView {
         lyrics.onChange = { settings.lyrics = $0 }
         wallpaper.onChange = { settings.wallpaper = $0 }
         spills.onChange = { settings.spills = $0 }
+        eases.onChange = { settings.easesInGames = $0 }
         scores.rewards.onChange = { settings.rewards = $0 }
         scores.onStartOver = actions.startOver
         onTop.onChange = { settings.staysOnTop = $0 }
@@ -341,7 +342,7 @@ final class SidebarView: NSView {
         view.selected = settings.view.rawValue
         size.selected = Self.widths.firstIndex(of: actions.width())
         if !timing.isHeld { timing.value = settings.lyricShift / 2 + 0.5 }
-        text.isOn = look.showsText; lyrics.isOn = settings.lyrics; wallpaper.isOn = settings.wallpaper; spills.isOn = settings.spills; scores.rewards.isOn = settings.rewards
+        text.isOn = look.showsText; lyrics.isOn = settings.lyrics; wallpaper.isOn = settings.wallpaper; spills.isOn = settings.spills; eases.isOn = settings.easesInGames; scores.rewards.isOn = settings.rewards
         refreshScore()
         onTop.isOn = settings.staysOnTop; shortcut.isOn = settings.shortcut && actions.shortcutWorks()
         player.rows.compactMap(\.note).first?.stringValue = actions.lyrics()

@@ -27,7 +27,9 @@ final class Spotify {
     private var isSendingVolume = false
     private let queue = DispatchQueue(label: "drip.spotify")
     private var anchor = (position: 0.0, at: Date())
-    private var timer: Timer?
+    private var timer: Timer?, looks = 0
+    /// Someone's near the buttons, so volume, shuffle and repeat are worth keeping an eye on.
+    var isWatched = false { didSet { if isWatched, !oldValue { looks = 0; refresh() } } }
 
     var position: Double {
         let p = anchor.position + (isPlaying ? Date().timeIntervalSince(anchor.at) : 0)
@@ -38,7 +40,7 @@ final class Spotify {
         // Spotify announces play, pause and skip. The timer catches seeks and restarts.
         DistributedNotificationCenter.default().addObserver(
             forName: .init("com.spotify.client.PlaybackStateChanged"), object: nil, queue: .main
-        ) { [weak self] _ in self?.refresh() }
+        ) { [weak self] _ in self?.looks = 0; self?.refresh() }
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in self?.refresh() }
         timer?.tolerance = 0.5
         refresh()
@@ -125,13 +127,15 @@ final class Spotify {
         queue.async { [weak self] in
             do { try autoreleasepool { try work(pid) } }
             catch { log.error("command failed: \(String(describing: error), privacy: .public)") }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self?.refresh() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self?.looks = 0; self?.refresh() }
         }
     }
 
     private func refresh() {
         guard let pid else { return apply(.notRunning, playing: false) }
-        let known = track
+        // Each question is a message there and back that Spotify has to answer too, so the ones that hardly change are asked now and then.
+        let known = track, asksAll = isWatched || looks % 5 == 0
+        looks += 1
         queue.async { [weak self] in
             autoreleasepool {
                 do {
@@ -140,8 +144,8 @@ final class Spotify {
                     guard !id.isEmpty else { throw Failure(code: 0) }
                     let position = try Self.get("pPos", pid).doubleValue
                     let now = Date()
-                    let volume = (try? Self.get("pVol", pid).int32Value).map(Int.init)
-                    let shuffles = try? Self.get("pShu", pid).booleanValue, repeats = try? Self.get("pRep", pid).booleanValue
+                    let volume = asksAll ? (try? Self.get("pVol", pid).int32Value).map(Int.init) : nil
+                    let shuffles = asksAll ? try? Self.get("pShu", pid).booleanValue : nil, repeats = asksAll ? try? Self.get("pRep", pid).booleanValue : nil
                     var track = known
                     if known?.id != id {
                         track = Track(id: id,

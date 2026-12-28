@@ -25,8 +25,8 @@ A small floating player for macOS that turns the album cover of whatever Spotify
 You need an Apple silicon Mac on macOS 14.2 or later, the Spotify desktop app, and Apple's command line tools (`xcode-select --install`).
 
 ```bash
-git clone https://github.com/TryH4rrd/drip.git
-cd drip
+git clone https://github.com/AL-4N/Drip.git
+cd Drip
 ./build.sh install
 open ~/Applications/Drip.app
 ```
@@ -78,7 +78,9 @@ It's written in Swift and Metal with AppKit, and uses no third-party libraries.
 
 A few things that took some care:
 
-- **Light on memory.** Using only compute passes, and never a render pass, saves a flat 50 MB or so. Drip sits at about 75 to 90 MB and 5 to 10% CPU at 60 fps on an M4, measured in a small window.
+- **Light on memory.** Using only compute passes, and never a render pass, saves a flat 50 MB or so. Drip sits at about 75 to 90 MB, measured in a small window on an M4.
+- **One job per frame.** The player, the glow round it and the theme previews share one clock and go to the GPU together, which costs less than each keeping its own time. That comes to about 6% of one core at 60 fps.
+- **It makes room for games.** With a game in front it draws 30 pictures a second instead of 60, for under 4% of a core. There's a switch for it.
 - **It stops when nothing moves.** Pause the music and drawing stops entirely, within ten seconds at most.
 - **It never steals the keyboard.** The windows refuse focus until you click them, so Drip can sit over a game.
 

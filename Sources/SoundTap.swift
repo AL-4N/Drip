@@ -44,7 +44,13 @@ final class SoundTap {
             let ready = written - Int(max(lag - 0.03, 0) * sampleRate)
             if cursor > ready || cursor < ready - Self.size / 2 { cursor = max(ready - hop, 0) }   // first run, or fell behind
             guard ready - cursor >= hop else { lock.unlock(); return }
-            for i in 0..<hop { block[i] = ring[(cursor + i) % Self.size] }
+            let start = cursor % Self.size, first = min(hop, Self.size - start)
+            block.withUnsafeMutableBufferPointer { to in
+                ring.withUnsafeBufferPointer { from in
+                    memcpy(to.baseAddress!, from.baseAddress! + start, first * 4)
+                    if first < hop { memcpy(to.baseAddress! + first, from.baseAddress!, (hop - first) * 4) }      // round the end of the ring
+                }
+            }
             lock.unlock()
             cursor += hop
             block.withUnsafeBufferPointer(body)
